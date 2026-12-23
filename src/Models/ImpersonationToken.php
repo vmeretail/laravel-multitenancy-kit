@@ -26,6 +26,7 @@ final class ImpersonationToken extends Model
      * @var list<string>
      */
     protected $fillable = [
+        'central_user_id',
         'tenant_id',
         'tenant_user_id',
         'auth_guard',

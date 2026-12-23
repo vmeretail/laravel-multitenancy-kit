@@ -13,8 +13,17 @@ final readonly class CentralUserObserver
         private SyncCentralUser $syncCentralUser,
     ) {}
 
-    public function saved(CentralUser $centralUser): void
+    public function created(CentralUser $centralUser): void
     {
+        $this->syncCentralUser->execute($centralUser);
+    }
+
+    public function updated(CentralUser $centralUser): void
+    {
+        if (! $centralUser->wasChanged(['email', ...config('multitenancy-kit.sync_fields')])) {
+            return;
+        }
+
         $originalEmail = $centralUser->getOriginal('email');
         $previousEmail = $centralUser->wasChanged('email') && is_string($originalEmail)
             ? $originalEmail

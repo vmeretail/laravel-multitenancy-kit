@@ -11,6 +11,7 @@ use Filament\FilamentServiceProvider;
 use Filament\Panel;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Livewire\LivewireServiceProvider;
 use ReflectionProperty;
 use VmeRetail\MultitenancyKit\Tests\Fixtures\TenantUser;
 use VmeRetail\MultitenancyKit\Tests\TestCase;
@@ -112,6 +113,7 @@ final class ExitImpersonationMenuItemTest extends TestCase
     {
         return [
             ...parent::getPackageProviders($app),
+            LivewireServiceProvider::class,
             FilamentServiceProvider::class,
         ];
     }

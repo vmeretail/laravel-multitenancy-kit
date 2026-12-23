@@ -282,9 +282,13 @@ final readonly class AssignDefaultRoleStep implements AfterSyncStep
 }
 ```
 
+## Panel security
+
+The [two-factor authentication guide](docs/features/authentication/panel-security.md) covers the opt-in migrations, tenant plugin, permission gate, landlord-only staff entry and recovery command. Existing installations keep their current login flow until `multitenancy-kit.two_factor_enabled` is enabled.
+
 ## Impersonation
 
-The package provides one-time impersonation tokens for logging into tenant panels as a specific user.
+Every handoff expires after one minute and works once, even when 2FA is disabled. With panel security enabled, a verified landlord can enter only their own synced tenant account.
 
 ### Creating a token
 
@@ -305,7 +309,7 @@ $token = app(CreateImpersonationToken::class)->execute(
 | GET | `/impersonate/{token}` | `multitenancy-kit.impersonate` |
 | POST | `/logout-impersonate` | `multitenancy-kit.logout-impersonate` |
 
-The impersonate route must be accessed from the tenant's domain. It logs in as the tenant user and deletes the token. The logout route logs out and redirects back to the landlord panel.
+The impersonate route must be accessed from the tenant's domain. The logout route logs out and redirects back to the landlord panel.
 
 ### Generating impersonation URLs
 
