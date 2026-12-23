@@ -15,6 +15,7 @@ use Illuminate\Database\Console\Seeds\SeedCommand;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Route;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 use Spatie\Multitenancy\TenantFinder\DomainTenantFinder;
@@ -27,6 +28,7 @@ use VmeRetail\MultitenancyKit\Console\Commands\TenantAwareMigrateCommand;
 use VmeRetail\MultitenancyKit\Console\Commands\TenantAwareSeedCommand;
 use VmeRetail\MultitenancyKit\Contracts\ResolvesTenantTimezone;
 use VmeRetail\MultitenancyKit\Events\TenantCreated;
+use VmeRetail\MultitenancyKit\Http\Middleware\EnsureDownloadSecurity;
 use VmeRetail\MultitenancyKit\Listeners\ProvisionTenantListener;
 use VmeRetail\MultitenancyKit\Observers\CentralUserObserver;
 use VmeRetail\MultitenancyKit\Observers\TenantObserver;
@@ -74,6 +76,8 @@ final class MultitenancyKitServiceProvider extends PackageServiceProvider
             }
 
             Auth::provider('kit-tenant', fn ($app, array $config): TenantUserProvider => new TenantUserProvider($app['hash'], $config['model']));
+
+            Route::pushMiddlewareToGroup('filament.actions', EnsureDownloadSecurity::class);
 
             Event::listen(Login::class, function (Login $login): void {
                 session()->forget(['kit.mfa.'.$login->guard, 'kit.reset.'.$login->guard]);

@@ -13,17 +13,20 @@ final readonly class ConsumeStaffHandoff
 {
     public function execute(ImpersonationToken $token, Authenticatable $user): void
     {
-        $staff = config('multitenancy-kit.central_user_model')::find($token->central_user_id);
+        abort_unless($token->auth_guard === config('multitenancy-kit.tenant_auth_guard'), 403);
 
-        abort_unless(
-            $staff
-            && $staff->canAccessPanel(Filament::getPanel(config('multitenancy-kit.landlord_panel_id')))
-            && filled($staff->getAppAuthenticationSecret())
-            && $user->central_user
-            && $user->email === $staff->email
-            && $token->auth_guard === config('multitenancy-kit.tenant_auth_guard'),
-            403,
-        );
+        $staff = null;
+        if (config('multitenancy-kit.two_factor_enabled')) {
+            $staff = config('multitenancy-kit.central_user_model')::find($token->central_user_id);
+            abort_unless(
+                $staff
+                && $staff->canAccessPanel(Filament::getPanel(config('multitenancy-kit.landlord_panel_id')))
+                && filled($staff->getAppAuthenticationSecret())
+                && $user->central_user
+                && $user->email === $staff->email,
+                403,
+            );
+        }
 
         $consumed = ImpersonationToken::query()
             ->whereKey($token->getKey())
@@ -33,6 +36,11 @@ final readonly class ConsumeStaffHandoff
         abort_unless($consumed === 1, 403);
 
         Auth::guard($token->auth_guard)->login($user);
+
+        if ($staff === null) {
+            return;
+        }
+
         session()->put('kit.staff', [
             'tenant' => $token->tenant_id,
             'user' => $user->getAuthIdentifier(),

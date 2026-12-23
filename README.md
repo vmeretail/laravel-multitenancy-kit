@@ -288,7 +288,7 @@ The [two-factor authentication guide](docs/features/authentication/panel-securit
 
 ## Impersonation
 
-With panel security enabled, a verified landlord can enter only their own synced tenant account. The handoff expires after one minute and can be used once. Legacy mode does not enforce these restrictions.
+Every handoff expires after one minute and works once, even when 2FA is disabled. With panel security enabled, a verified landlord can enter only their own synced tenant account.
 
 ### Creating a token
 

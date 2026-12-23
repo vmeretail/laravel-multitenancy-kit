@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace VmeRetail\MultitenancyKit\Http\Controllers;
 
 use Illuminate\Http\RedirectResponse;
-use Illuminate\Support\Facades\Auth;
 use Spatie\Multitenancy\Contracts\IsTenant;
 use VmeRetail\MultitenancyKit\Actions\ConsumeStaffHandoff;
 use VmeRetail\MultitenancyKit\Models\ImpersonationToken;
@@ -24,15 +23,10 @@ final class ImpersonateUserController
             'Token does not belong to the current tenant.',
         );
 
-        $guard = $impersonationToken->auth_guard;
         $tenantUserModel = config('multitenancy-kit.tenant_user_model');
         $user = $tenantUserModel::findOrFail($impersonationToken->tenant_user_id);
 
-        if (config('multitenancy-kit.two_factor_enabled')) {
-            $handoff->execute($impersonationToken, $user);
-        } else {
-            Auth::guard($guard)->login($user);
-        }
+        $handoff->execute($impersonationToken, $user);
 
         $redirectUrl = $impersonationToken->redirect_url ?? '/';
 

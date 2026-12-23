@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace VmeRetail\MultitenancyKit\Tests\Feature;
 
+use Filament\Actions\Exports\Exporter;
+use Filament\Actions\Exports\Models\Export;
+use Filament\Actions\Imports\Importer;
+use Filament\Actions\Imports\Models\Import;
 use Filament\Facades\Filament;
 use Filament\Panel;
 use Filament\Schemas\Schema as ActionSchema;
@@ -13,7 +17,10 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 use Livewire\Livewire;
+use PHPUnit\Framework\Attributes\TestWith;
 use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use VmeRetail\MultitenancyKit\Actions\CreateImpersonationToken;
@@ -202,6 +209,114 @@ final class PanelSecurityTest extends TestCase
         $this->assertGuest('tenant');
     }
 
+    public function test_disabling_security_does_not_revive_expired_handoffs(): void
+    {
+        // Given a verified staff link that has reached its expiry time.
+        $url = $this->handoff();
+        $this->travel(60)->seconds();
+
+        // When panel security is turned off before redemption.
+        config(['multitenancy-kit.two_factor_enabled' => false]);
+
+        // Then the expired link cannot create a session.
+        $this->get($url)->assertForbidden();
+        $this->assertGuest('tenant');
+    }
+
+    public function test_local_handoffs_are_single_use_without_two_factor_authentication(): void
+    {
+        // Given a development handoff without an enrolled landlord.
+        config(['multitenancy-kit.two_factor_enabled' => false]);
+        $token = app(CreateImpersonationToken::class)->execute($this->tenant, $this->copy->id);
+        $url = '/impersonate/'.$token->token;
+        $this->travel(59)->seconds();
+
+        // When the link is used just before it expires.
+        $this->get($url)->assertRedirect('/');
+
+        // Then the first login succeeds but a second one cannot reuse the link.
+        $this->assertAuthenticatedAs($this->copy, 'tenant');
+        auth('tenant')->logout();
+        $this->get($url)->assertNotFound();
+        $this->assertGuest('tenant');
+    }
+
+    #[TestWith(['export'])]
+    #[TestWith(['import'])]
+    public function test_downloads_enforce_current_tenant_policy_and_preserve_ownership(string $type): void
+    {
+        // Given an owner who can download a file while enrolment is optional.
+        $user = TenantUser::create(['name' => 'Owner', 'email' => 'owner@example.org', 'password' => Hash::make('password')]);
+        auth('tenant')->login($user);
+        $url = $this->downloadUrl($type, $user);
+        $this->get($url)->assertOk()->assertDownload();
+
+        // When the tenant requires enrolment during the same session.
+        DB::table('tenant_security')->insert(['id' => 1, 'require_two_factor' => true]);
+
+        // Then the owner must complete setup, and a verified non-owner still cannot download.
+        $panel = Filament::getPanel('tenant');
+        $this->get($url)->assertRedirect($panel->getSetUpRequiredMultiFactorAuthenticationUrl());
+        Filament::setCurrentPanel($panel);
+        PanelAuthenticator::make()->saveSecret($user, PanelAuthenticator::make()->generateSecret());
+        $this->get($url)->assertOk()->assertDownload();
+        $other = TenantUser::create(['name' => 'Other', 'email' => 'other@example.org', 'password' => Hash::make('password')]);
+        auth('tenant')->login($other);
+        PanelAuthenticator::make()->saveSecret($other, PanelAuthenticator::make()->generateSecret());
+        $this->get($url)->assertForbidden();
+    }
+
+    public function test_landlord_download_requires_the_central_host_and_setup(): void
+    {
+        // Given a signed landlord download with an authenticated administrator.
+        auth('web')->login($this->staff);
+        $url = URL::signedRoute('filament.exports.download', ['export' => 1, 'format' => 'csv', 'authGuard' => 'web'], absolute: false);
+
+        // When the administrator follows the link on a tenant host.
+        $this->get($url)->assertForbidden();
+
+        // Then only the central host can offer setup and no file is served first.
+        app()->forgetInstance('currentTenant');
+        $this->get('http://unknown.example.org'.$url)->assertForbidden();
+        $this->get('http://localhost'.$url)->assertRedirect(Filament::getPanel('landlord')->getSetUpRequiredMultiFactorAuthenticationUrl());
+    }
+
+    public function test_tenant_download_on_the_central_host_never_queries_a_tenant_database(): void
+    {
+        // Given a tenant session cookie on the central host without a selected tenant database.
+        $url = $this->downloadUrl('export', $this->copy);
+        $this->withSession([auth('tenant')->getName() => $this->copy->id]);
+        app()->forgetInstance('currentTenant');
+        $connection = DB::connection('tenant');
+        $connection->enableQueryLog();
+
+        // When the browser opens a valid relative tenant link on the landlord domain.
+        $response = $this->get('http://localhost'.$url);
+
+        // Then the host mismatch is rejected before resolving the tenant user.
+        $response->assertForbidden();
+        $this->assertSame([], $connection->getQueryLog());
+    }
+
+    public function test_download_rechecks_tenant_identity_and_challenge_proof(): void
+    {
+        // Given a signed download and an enrolled owner without a verified session.
+        $user = TenantUser::create(['name' => 'Owner', 'email' => 'owner@example.org', 'password' => Hash::make('password')]);
+        $user->saveAppAuthenticationSecret(PanelAuthenticator::make()->generateSecret());
+        $url = $this->downloadUrl('export', $user);
+        auth('tenant')->login($user);
+        $original = $this->tenant->id;
+
+        // When the same user ID resolves on another tenant.
+        $this->tenant->id = 42;
+        $this->get($url)->assertForbidden();
+
+        // Then even on the original tenant the owner must complete the challenge.
+        $this->tenant->id = $original;
+        $this->get($url)->assertRedirect(Filament::getPanel('tenant')->getLoginUrl());
+        $this->assertGuest('tenant');
+    }
+
     public function test_optional_sessions_cannot_cross_tenants(): void
     {
         // Given a password-only session in a tenant with optional enrolment.
@@ -383,6 +498,25 @@ final class PanelSecurityTest extends TestCase
         // Then it cannot be reused and the other codes remain valid.
         $this->assertFalse($provider->verifyRecoveryCode($codes[0], $this->staff));
         $this->assertTrue($provider->verifyRecoveryCode($codes[1], $this->staff));
+    }
+
+    private function downloadUrl(string $type, TenantUser $owner): string
+    {
+        $root = __DIR__.'/../../vendor/filament/actions/database/migrations';
+        (require $root.'/create_'.$type.'s_table.php')->up();
+        $attributes = ['user_id' => $owner->id, 'file_name' => 'items', 'total_rows' => 1];
+
+        if ($type === 'export') {
+            $export = Export::create($attributes + ['file_disk' => 'local', 'exporter' => Exporter::class]);
+            Storage::fake('local')->put($export->getFileDirectory().'/headers.csv', 'Items');
+
+            return URL::signedRoute('filament.exports.download', ['export' => $export, 'format' => 'csv', 'authGuard' => 'tenant'], absolute: false);
+        }
+
+        (require $root.'/create_failed_import_rows_table.php')->up();
+        $import = Import::create($attributes + ['file_path' => 'items.csv', 'importer' => Importer::class]);
+
+        return URL::signedRoute('filament.imports.failed-rows.download', ['import' => $import, 'authGuard' => 'tenant'], absolute: false);
     }
 
     private function handoff(): string

@@ -4,7 +4,7 @@ type: feature
 domain: authentication
 status: implemented
 related: [overview.md]
-source_paths: [src/Security, src/Http/Middleware/EnsurePanelSecurity.php, src/Actions/ConsumeStaffHandoff.php, src/Console/Commands/ResetTwoFactorCommand.php, database/migrations/tenant, database/migrations/security/landlord]
+source_paths: [src/Security, src/Http/Middleware/EnsurePanelSecurity.php, src/Http/Middleware/EnsureDownloadSecurity.php, src/Actions/ConsumeStaffHandoff.php, src/Console/Commands/ResetTwoFactorCommand.php, database/migrations/tenant, database/migrations/security/landlord]
 test_paths: [tests/Feature/PanelSecurityTest.php, tests/Feature/TenantSecurityTest.php]
 ---
 
@@ -21,11 +21,13 @@ After the application opts in, landlord staff must use an authenticator app. Ten
 
 ## Business rules
 
-Staff cannot log in directly to tenant panels or change a tenant's policy. A verified landlord session grants access only to that staff member's synced account. The link expires after 60 seconds and works once. Required factors cannot be disabled. A support reset forces a new login and enrolment even under an optional policy.
+Staff links expire after 60 seconds and work once, even when 2FA is off. With panel security enabled, staff cannot log in directly to tenant panels or change a tenant's policy. A verified landlord session grants access only to that staff member's synced account. Required factors cannot be disabled. A support reset forces a new login and enrolment even under an optional policy.
+
+Export downloads and failed-import CSV files require the same sign-in and enrolment as the panel. An existing link does not exempt its owner from a newly enabled policy. Filament still checks permission to access the file.
 
 ## Known limitations
 
-The integration disables remembered sign-in. Separate APIs and browser routes outside the configured panels do not inherit panel middleware. A lost-device reset requires an operator with console access.
+The integration disables remembered sign-in. Apart from Filament downloads, separate APIs and browser routes outside the configured panels do not automatically inherit panel middleware. A lost-device reset requires an operator with console access.
 
 ## Technical implementation
 
@@ -37,6 +39,8 @@ The integration disables remembered sign-in. Separate APIs and browser routes ou
 6. The kit defaults to off. In the host's `config/multitenancy-kit.php`, set `two_factor_enabled` to `env('MULTITENANCY_KIT_2FA_ENABLED', in_array(env('APP_ENV', 'production'), ['staging', 'production'], true))`. Rebuild cached configuration and routes and invalidate old sessions and legacy links. Disable development login shortcuts whenever protection is on. Disabling the integration also removes enforcement for enrolled accounts.
 
 `EnsurePanelSecurity` runs on authenticated panel routes and persists for Livewire. The login event binds even password-only sessions to their tenant and user. Filament registers setup routes at boot. The middleware reads the tenant's `tenant_security` row at request time. `PanelSession` binds a successful challenge or setup to the guard, user, tenant and current factor. `PanelAuthenticator` routes Filament's transactions to the user's connection. `TenantUserProvider` excludes staff credentials. `ConsumeStaffHandoff` requires a matching tenant user and authorised landlord, then conditionally deletes the unexpired token before logging in. Later requests recheck staff identity and factor.
+
+On `filament.actions`, `EnsureDownloadSecurity` checks the signed guard (or default guard) against the tenant or central host before looking up a user. The kit requires exactly one matching protected panel and delegates to `EnsurePanelSecurity`. Filament's own session and file ownership checks still run. Set `tenant_panel_id` if several panels use the tenant guard. Custom download routes still need explicit protection.
 
 After separate identity verification, run `php artisan multitenancy-kit:reset-2fa <email> <ticket>` in the landlord context for staff, or in the single affected tenant context for a local user. Confirm the displayed scope. The reset clears the encrypted secret, recovery codes and remember token, records a fresh reset ID, and logs the ticket and account scope. A landlord reset deletes outstanding staff links and invalidates active staff access on the next protected request. Never include credentials in the ticket reference.
 
