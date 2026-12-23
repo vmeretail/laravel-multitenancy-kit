@@ -17,6 +17,7 @@ final readonly class SyncCentralUserToTenant
             $syncFields = config('multitenancy-kit.sync_fields');
 
             $attributes = collect($syncFields)
+                ->diff(['app_authentication_secret', 'app_authentication_recovery_codes', 'two_factor_reset_id'])
                 ->mapWithKeys(fn (string $field): array => [$field => $centralUser->{$field}])
                 ->put('central_user', true)
                 ->all();

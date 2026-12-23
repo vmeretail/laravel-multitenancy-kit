@@ -19,6 +19,7 @@ use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
+use VmeRetail\MultitenancyKit\Security\TwoFactorPlugin;
 
 final class LandlordPanelProvider extends PanelProvider
 {
@@ -62,6 +63,7 @@ final class LandlordPanelProvider extends PanelProvider
             ])
             ->authMiddleware([
                 Authenticate::class,
-            ]);
+            ])
+            ->plugin(new TwoFactorPlugin);
     }
 }

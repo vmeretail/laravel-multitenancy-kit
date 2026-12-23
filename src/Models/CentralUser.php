@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace VmeRetail\MultitenancyKit\Models;
 
+use Filament\Auth\MultiFactor\App\Concerns\InteractsWithAppAuthentication;
+use Filament\Auth\MultiFactor\App\Concerns\InteractsWithAppAuthenticationRecovery;
+use Filament\Auth\MultiFactor\App\Contracts\HasAppAuthentication;
+use Filament\Auth\MultiFactor\App\Contracts\HasAppAuthenticationRecovery;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Panel;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -14,9 +18,11 @@ use Spatie\Multitenancy\Models\Concerns\UsesLandlordConnection;
 /**
  * @property bool $is_admin
  */
-final class CentralUser extends Authenticatable implements FilamentUser
+final class CentralUser extends Authenticatable implements FilamentUser, HasAppAuthentication, HasAppAuthenticationRecovery
 {
     use HasFactory;
+    use InteractsWithAppAuthentication;
+    use InteractsWithAppAuthenticationRecovery;
     use Notifiable;
     use UsesLandlordConnection;
 

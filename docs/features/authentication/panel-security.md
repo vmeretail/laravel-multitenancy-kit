@@ -1,0 +1,48 @@
+---
+title: Panel security and recovery
+type: feature
+domain: authentication
+status: implemented
+related: [overview.md]
+source_paths: [src/Security, src/Http/Middleware/EnsurePanelSecurity.php, src/Actions/ConsumeStaffHandoff.php, src/Console/Commands/ResetTwoFactorCommand.php, database/migrations/tenant, database/migrations/security/landlord]
+test_paths: [tests/Feature/PanelSecurityTest.php, tests/Feature/TenantSecurityTest.php]
+---
+
+## Functional behaviour
+
+After the application opts in, landlord staff must use an authenticator app. Tenant users can enrol individually. Each tenant can require enrolment for all its local users without changing another tenant's policy.
+
+## User workflows
+
+1. Sign in with email and password. If setup is mandatory, complete setup or sign out. Otherwise open Profile to enrol. Scan the QR code, confirm a code and store recovery codes privately.
+2. On later logins use an authenticator code or one unused recovery code. Regenerate recovery codes in Profile. Contact support if both the device and recovery codes are lost.
+3. An enrolled, authorised tenant manager can open the user menu, select Security, set **Require two-factor authentication** and save. The next protected request applies the change, including for active users. Making enrolment optional leaves existing authenticators active.
+4. Staff use **Log In** beside the tenant on the landlord panel. If the link has expired, start again there. Use **Return to Admin** to leave the tenant.
+
+## Business rules
+
+Staff cannot log in directly to tenant panels or change a tenant's policy. A verified landlord session grants access only to that staff member's synced account. The link expires after 60 seconds and works once. Required factors cannot be disabled. A support reset forces a new login and enrolment even under an optional policy.
+
+## Known limitations
+
+The integration disables remembered sign-in. It does not protect separate APIs or sign-in pages outside the configured panels. A lost-device reset requires an operator with console access.
+
+## Technical implementation
+
+1. Use a security-patched Filament 5 release. Review upstream advisories before rollout, particularly for authenticator management and multi-panel sessions. Use HTTPS, isolate tenant sessions by host, and keep handoff URLs out of logs.
+2. Run `php artisan vendor:publish --tag=multitenancy-kit-security`. Review and commit the published files. Run the host's normal landlord and per-tenant migrations before activation. Keep the published tenant migrations for new tenants. They assume `users` with `remember_token` and `central_user` on tenant users. The landlord token table gains `central_user_id`.
+3. On the tenant user model implement `HasAppAuthentication` and `HasAppAuthenticationRecovery` from `Filament\Auth\MultiFactor\App\Contracts` and use `InteractsWithAppAuthentication` and `InteractsWithAppAuthenticationRecovery` from the sibling `Concerns` namespace. See `tests/Fixtures/TenantUser.php`. Keep factor fields, `central_user` and `two_factor_reset_id` out of user-editable forms. The kit's `CentralUser` already implements both contracts.
+4. Register `->plugin(new TwoFactorPlugin)` from `VmeRetail\MultitenancyKit\Security` **after** the tenant panel's guard, login, profile and authentication middleware configuration. The plugin replaces the login page with `PanelLogin`, preserves an existing profile page and adds one if missing. The landlord provider registers it automatically. Define the `manage-tenant-security` Gate for trusted local managers. No definition means no settings access.
+5. Set `two_factor_enabled` to `true` in `config/multitenancy-kit.php`, rebuild cached configuration and routes, and invalidate old sessions and outstanding legacy links. Test both domains and any invitation, OAuth or custom web routes that share the guards. Apply equivalent checks outside the panels before rollout. Disabling the integration also removes enforcement for enrolled accounts.
+
+`EnsurePanelSecurity` runs on authenticated panel routes and persists for Livewire. Filament registers setup routes at boot. The middleware reads the tenant's `tenant_security` row at request time. `PanelSession` binds a successful challenge or setup to the guard, user, tenant and current factor. `TenantUserProvider` excludes staff credentials. `ConsumeStaffHandoff` requires a matching tenant user and authorised landlord, then conditionally deletes the unexpired token before logging in. Later requests recheck staff identity and factor.
+
+After separate identity verification, run `php artisan multitenancy-kit:reset-2fa <email> <ticket>` in the landlord context for staff, or in the single affected tenant context for a local user. Confirm the displayed scope. The reset clears the encrypted secret, recovery codes and remember token, records a fresh reset ID, and logs the ticket and account scope. A landlord reset deletes outstanding staff links and invalidates active staff access on the next protected request. Never include credentials in the ticket reference.
+
+## Internal dependencies
+
+Filament provides the challenge, QR setup and hashed recovery codes. Its traits encrypt both columns and hide them from serialisation. The host must preserve its application encryption key. Spatie resolves the active tenant. `SyncCentralUserToTenant` excludes factor and reset fields. The kit logs policy changes with tenant, actor and policy state.
+
+## Evidence and uncertainty
+
+`PanelSecurityTest` covers the setup redirect, Filament challenge, recovery code reuse, active policy changes, direct staff login, handoff scope and expiry, and resets. `TenantSecurityTest` exercises the Livewire menu, permission checks and audit. SQLite tests verify sequential consumption, not concurrent requests. Each host still needs its own cached-route, session isolation and non-panel integration checks.

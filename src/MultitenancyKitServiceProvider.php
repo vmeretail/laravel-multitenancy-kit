@@ -7,17 +7,20 @@ namespace VmeRetail\MultitenancyKit;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Support\Icons\Heroicon;
+use Illuminate\Auth\Events\Login;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Console\Migrations\MigrateCommand;
 use Illuminate\Database\Console\Seeds\SeedCommand;
 use Illuminate\Database\Migrations\Migrator;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 use Spatie\Multitenancy\TenantFinder\DomainTenantFinder;
 use VmeRetail\MultitenancyKit\Console\Commands\DispatchTenantSchedulesCommand;
 use VmeRetail\MultitenancyKit\Console\Commands\MakeCentralUserCommand;
+use VmeRetail\MultitenancyKit\Console\Commands\ResetTwoFactorCommand;
 use VmeRetail\MultitenancyKit\Console\Commands\RunTenantScheduleCommand;
 use VmeRetail\MultitenancyKit\Console\Commands\SweepStaleTenantScheduledRunsCommand;
 use VmeRetail\MultitenancyKit\Console\Commands\TenantAwareMigrateCommand;
@@ -27,6 +30,7 @@ use VmeRetail\MultitenancyKit\Events\TenantCreated;
 use VmeRetail\MultitenancyKit\Listeners\ProvisionTenantListener;
 use VmeRetail\MultitenancyKit\Observers\CentralUserObserver;
 use VmeRetail\MultitenancyKit\Observers\TenantObserver;
+use VmeRetail\MultitenancyKit\Security\TenantUserProvider;
 use VmeRetail\MultitenancyKit\Support\TenantScheduling\Actions\RegisterConfiguredTenantSchedules;
 use VmeRetail\MultitenancyKit\Support\TenantScheduling\SystemTimezoneResolver;
 use VmeRetail\MultitenancyKit\Support\TenantScheduling\TenantScheduleRegistry;
@@ -64,12 +68,33 @@ final class MultitenancyKitServiceProvider extends PackageServiceProvider
 
         Event::listen(TenantCreated::class, ProvisionTenantListener::class);
 
+        if (config('multitenancy-kit.two_factor_enabled')) {
+            if ($this->app->runningInConsole()) {
+                $this->commands([ResetTwoFactorCommand::class]);
+            }
+
+            Auth::provider('kit-tenant', fn ($app, array $config): TenantUserProvider => new TenantUserProvider($app['hash'], $config['model']));
+
+            Event::listen(Login::class, function (Login $login): void {
+                session()->forget(['kit.mfa.'.$login->guard, 'kit.reset.'.$login->guard]);
+
+                if ($login->guard === config('multitenancy-kit.tenant_auth_guard')) {
+                    session()->forget('kit.staff');
+                }
+            });
+        }
+
         $this->app->extend(MigrateCommand::class, fn ($command, $app): TenantAwareMigrateCommand => new TenantAwareMigrateCommand($app[Migrator::class], $app[Dispatcher::class]));
         $this->app->extend(SeedCommand::class, fn ($command, $app): TenantAwareSeedCommand => new TenantAwareSeedCommand($app[ConnectionResolverInterface::class]));
 
         $this->app->make(RegisterConfiguredTenantSchedules::class)->execute();
 
         if ($this->app->runningInConsole()) {
+            $this->publishes([
+                __DIR__.'/../database/migrations/security/landlord' => database_path('migrations/landlord'),
+                __DIR__.'/../database/migrations/tenant' => database_path('migrations'),
+            ], 'multitenancy-kit-security');
+
             $this->commands([
                 DispatchTenantSchedulesCommand::class,
                 RunTenantScheduleCommand::class,
@@ -95,7 +120,7 @@ final class MultitenancyKitServiceProvider extends PackageServiceProvider
         if ($tenantUserModel) {
             config([
                 "auth.providers.{$tenantGuard}" => [
-                    'driver' => 'eloquent',
+                    'driver' => config('multitenancy-kit.two_factor_enabled') ? 'kit-tenant' : 'eloquent',
                     'model' => $tenantUserModel,
                 ],
                 "auth.guards.{$tenantGuard}" => [

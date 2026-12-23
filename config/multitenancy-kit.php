@@ -12,6 +12,9 @@ use VmeRetail\MultitenancyKit\Tasks\SwitchStoragePrefixTask;
 
 return [
 
+    // Publish and run both sets of security migrations before opting in.
+    'two_factor_enabled' => false,
+
     /*
     |--------------------------------------------------------------------------
     | Central Domain
