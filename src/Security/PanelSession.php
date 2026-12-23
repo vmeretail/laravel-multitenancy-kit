@@ -11,32 +11,30 @@ use Spatie\Multitenancy\Contracts\IsTenant;
 
 final class PanelSession
 {
-    public static function required(): bool
+    public static function required(?string $guard = null): bool
     {
-        return Filament::getAuthGuard() === 'web' || TenantSecurity::requiresTwoFactor();
+        return ($guard ?? Filament::getAuthGuard()) === 'web' || TenantSecurity::requiresTwoFactor();
     }
 
     public static function verify(Authenticatable&HasAppAuthentication $user): void
     {
         abort_if(blank($user->getAppAuthenticationSecret()), 403);
 
-        session()->put(self::key(), self::fingerprint($user));
+        $guard = Filament::getAuthGuard();
+        session()->put('kit.mfa.'.$guard, self::fingerprint($user, $guard));
     }
 
-    public static function verified(Authenticatable&HasAppAuthentication $user): bool
+    public static function verified(Authenticatable&HasAppAuthentication $user, ?string $guard = null): bool
     {
+        $guard ??= Filament::getAuthGuard();
+
         return filled($user->getAppAuthenticationSecret())
-            && session()->get(self::key()) === self::fingerprint($user);
+            && session()->get('kit.mfa.'.$guard) === self::fingerprint($user, $guard);
     }
 
-    private static function key(): string
+    private static function fingerprint(Authenticatable&HasAppAuthentication $user, string $guard): string
     {
-        return 'kit.mfa.'.Filament::getAuthGuard();
-    }
-
-    private static function fingerprint(Authenticatable&HasAppAuthentication $user): string
-    {
-        $scope = Filament::getAuthGuard() === 'web' ? 'landlord' : app(IsTenant::class)::current()?->getKey();
+        $scope = $guard === 'web' ? 'landlord' : app(IsTenant::class)::current()?->getKey();
 
         return hash('sha256', $scope.':'.$user->getAuthIdentifier().':'.$user->getAppAuthenticationSecret());
     }

@@ -12,21 +12,27 @@ use VmeRetail\MultitenancyKit\Security\PanelSession;
 
 final class EnsurePanelSecurity
 {
-    public function handle(Request $request, Closure $next): mixed
+    public function handle(Request $request, Closure $next, ?string $panelId = null): mixed
     {
-        if ($request->routeIs('*.auth.logout')) {
+        if (! config('multitenancy-kit.two_factor_enabled') || $request->routeIs('*.auth.logout')) {
             return $next($request);
         }
 
-        $guard = Filament::auth();
+        $panel = $panelId === null ? Filament::getCurrentOrDefaultPanel() : Filament::getPanel($panelId);
+        $guard = $panel->auth();
+        $guardName = $panel->getAuthGuard();
         $user = $guard->user();
-        abort_unless($user, 403);
+        abort_unless($user && $user->canAccessPanel($panel), 403);
 
         $setup = $request->routeIs('*.auth.multi-factor-authentication.set-up-required');
 
-        if (Filament::getAuthGuard() !== 'web') {
+        if ($guardName !== 'web') {
             $tenant = app(IsTenant::class)::current();
-            abort_unless($tenant, 403);
+            abort_unless(
+                $tenant?->getKey() !== null
+                && session('kit.tenant') === [$tenant->getKey(), $user->getAuthIdentifier()],
+                403,
+            );
 
             $handoff = session('kit.staff');
             if ($user->central_user || $handoff) {
@@ -56,16 +62,16 @@ final class EnsurePanelSecurity
         $enrolled = filled($user->getAppAuthenticationSecret());
         if (
             $guard->viaRemember()
-            || ($reset && session('kit.reset.'.Filament::getAuthGuard()) !== $reset)
-            || ($enrolled && ! PanelSession::verified($user))
+            || ($reset && session('kit.reset.'.$guardName) !== $reset)
+            || ($enrolled && ! PanelSession::verified($user, $guardName))
         ) {
             $guard->logout();
 
-            return redirect()->guest(Filament::getLoginUrl());
+            return redirect()->guest($panel->getLoginUrl());
         }
 
-        if (! $setup && ! $enrolled && ($reset || PanelSession::required())) {
-            return redirect()->guest(Filament::getSetUpRequiredMultiFactorAuthenticationUrl());
+        if (! $setup && ! $enrolled && ($reset || PanelSession::required($guardName))) {
+            return redirect()->guest($panel->getSetUpRequiredMultiFactorAuthenticationUrl());
         }
 
         return $next($request);

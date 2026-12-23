@@ -5,20 +5,27 @@ declare(strict_types=1);
 namespace VmeRetail\MultitenancyKit\Tests\Feature;
 
 use Filament\Facades\Filament;
+use Filament\Panel;
+use Filament\Schemas\Schema as ActionSchema;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Livewire;
+use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use VmeRetail\MultitenancyKit\Actions\CreateImpersonationToken;
+use VmeRetail\MultitenancyKit\Http\Middleware\EnsurePanelSecurity;
+use VmeRetail\MultitenancyKit\Jobs\SyncCentralUserToTenantJob;
 use VmeRetail\MultitenancyKit\LandlordPanelProvider;
 use VmeRetail\MultitenancyKit\Models\CentralUser;
 use VmeRetail\MultitenancyKit\Models\Tenant;
 use VmeRetail\MultitenancyKit\Security\PanelAuthenticator;
 use VmeRetail\MultitenancyKit\Security\PanelLogin;
 use VmeRetail\MultitenancyKit\Security\PanelSession;
+use VmeRetail\MultitenancyKit\Security\TwoFactorPlugin;
 use VmeRetail\MultitenancyKit\Tests\Fixtures\TenantPanelProvider;
 use VmeRetail\MultitenancyKit\Tests\Fixtures\TenantUser;
 use VmeRetail\MultitenancyKit\Tests\TestCase;
@@ -89,6 +96,19 @@ final class PanelSecurityTest extends TestCase
             'central_user' => true,
         ]);
         Filament::setCurrentPanel(Filament::getPanel('landlord'));
+    }
+
+    public function test_secure_custom_login_is_preserved(): void
+    {
+        // Given a host login page that inherits the challenge flow.
+        $login = new class extends PanelLogin {};
+        $panel = Panel::make()->id('custom')->login($login::class);
+
+        // When the host registers panel security.
+        $panel->plugin(new TwoFactorPlugin);
+
+        // Then the host keeps its own login page.
+        $this->assertSame($login::class, $panel->getLoginRouteAction());
     }
 
     public function test_first_login_requires_setup_before_the_dashboard(): void
@@ -182,11 +202,88 @@ final class PanelSecurityTest extends TestCase
         $this->assertGuest('tenant');
     }
 
+    public function test_optional_sessions_cannot_cross_tenants(): void
+    {
+        // Given a password-only session in a tenant with optional enrolment.
+        $user = TenantUser::create(['name' => 'Local', 'email' => 'local@example.org', 'password' => Hash::make('password')]);
+        auth('tenant')->login($user);
+        $this->get('/tenant/protected')->assertOk();
+
+        // When a different tenant resolves the same account ID.
+        $this->tenant->id = 42;
+
+        // Then the original login cannot grant access.
+        $this->get('/tenant/protected')->assertForbidden();
+    }
+
+    public function test_external_route_requires_a_challenge_on_the_specified_panel(): void
+    {
+        // Given an enrolled tenant user signed in outside Filament with the landlord panel current.
+        Route::get('/consent', fn (): string => 'consent')->middleware(['web', EnsurePanelSecurity::class.':tenant']);
+        $user = TenantUser::create(['name' => 'Local', 'email' => 'local@example.org', 'password' => Hash::make('password')]);
+        $user->saveAppAuthenticationSecret(PanelAuthenticator::make()->generateSecret());
+        auth('tenant')->login($user);
+
+        // When the user requests consent without passing a challenge.
+        $response = $this->get('/consent');
+
+        // Then they must sign in on the tenant panel.
+        $response->assertRedirect(Filament::getPanel('tenant')->getLoginUrl());
+        $this->assertGuest('tenant');
+    }
+
+    public function test_landlord_setup_rolls_back_when_recovery_codes_cannot_be_saved(): void
+    {
+        // Given a landlord enrolling while the default database is the tenant.
+        $this->actingAs($this->staff, 'web');
+        $provider = PanelAuthenticator::make()->recoverable();
+        $secret = $provider->generateSecret();
+        $setup = $provider->getActions()[0];
+        $setup->arguments(['encrypted' => encrypt([
+            'secret' => $secret,
+            'recoveryCodes' => $provider->generateRecoveryCodes(),
+            'userKey' => Filament::getUserScopedAuthIdentifier(),
+        ])])->data(['code' => $provider->getCurrentCode($this->staff, $secret)]);
+        CentralUser::saving(static function (CentralUser $user): void {
+            if ($user->isDirty('app_authentication_recovery_codes')) {
+                throw new RuntimeException('Recovery save failed');
+            }
+        });
+
+        // When the second write fails inside the Filament action.
+        try {
+            $setup->call(['schema' => ActionSchema::make()]);
+            $this->fail('The recovery save should have failed.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Recovery save failed', $exception->getMessage());
+        }
+
+        // Then the secret was rolled back and the tenant connection restored.
+        $this->assertNull($this->staff->fresh()->getAppAuthenticationSecret());
+        $this->assertSame('tenant', DB::getDefaultConnection());
+    }
+
+    public function test_authenticator_changes_do_not_trigger_staff_sync(): void
+    {
+        // Given an existing staff account.
+        Queue::fake();
+        $provider = PanelAuthenticator::make()->recoverable();
+
+        // When the administrator sets up authentication and recovery codes.
+        $this->staff->saveAppAuthenticationSecret($provider->generateSecret());
+        $provider->saveRecoveryCodes($this->staff, $provider->generateRecoveryCodes());
+
+        // Then only a subsequent profile change schedules a sync.
+        Queue::assertNotPushed(SyncCentralUserToTenantJob::class);
+        $this->staff->update(['name' => 'Updated']);
+        Queue::assertPushed(SyncCentralUserToTenantJob::class, 1);
+    }
+
     public function test_policy_change_applies_to_an_active_local_session(): void
     {
         // Given a local user on a tenant with optional enrolment.
         $user = TenantUser::create(['name' => 'Local', 'email' => 'local@example.org', 'password' => Hash::make('password')]);
-        $this->actingAs($user, 'tenant');
+        auth('tenant')->login($user);
         $this->get('/tenant/protected')->assertOk();
 
         // When the tenant switches to mandatory enrolment.
@@ -215,7 +312,7 @@ final class PanelSecurityTest extends TestCase
         // Given an enrolled local account with a verified session.
         $user = TenantUser::create(['name' => 'Local', 'email' => 'local@example.org', 'password' => Hash::make('password')]);
         Filament::setCurrentPanel(Filament::getPanel('tenant'));
-        $this->actingAs($user, 'tenant');
+        auth('tenant')->login($user);
         PanelAuthenticator::make()->saveSecret($user, PanelAuthenticator::make()->generateSecret());
         $this->get('/tenant/protected')->assertOk();
 

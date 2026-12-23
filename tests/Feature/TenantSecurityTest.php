@@ -9,6 +9,7 @@ use Filament\Facades\Filament;
 use Filament\Livewire\SimpleUserMenu;
 use Filament\Panel;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Livewire\Livewire;
@@ -34,7 +35,8 @@ final class TenantSecurityTest extends TestCase
             'auth.guards.tenant' => ['driver' => 'session', 'provider' => 'tenant'],
         ]);
 
-        (require __DIR__.'/../../database/migrations/tenant/2026_12_23_000002_create_tenant_security_table.php')->up();
+        $migration = require __DIR__.'/../../database/migrations/tenant/2026_12_23_000002_create_tenant_security_table.php';
+        DB::usingConnection('tenant', $migration->up(...));
         app('currentTenant')->id = 42;
 
         $this->user = new TenantUser([

@@ -10,17 +10,15 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::connection(config('multitenancy-kit.tenant_database_connection_name'))
-            ->table('users', function (Blueprint $table): void {
-                $table->text('app_authentication_secret')->nullable();
-                $table->text('app_authentication_recovery_codes')->nullable();
-                $table->uuid('two_factor_reset_id')->nullable();
-            });
+        Schema::table('users', function (Blueprint $table): void {
+            $table->text('app_authentication_secret')->nullable();
+            $table->text('app_authentication_recovery_codes')->nullable();
+            $table->uuid('two_factor_reset_id')->nullable();
+        });
     }
 
     public function down(): void
     {
-        Schema::connection(config('multitenancy-kit.tenant_database_connection_name'))
-            ->dropColumns('users', ['app_authentication_secret', 'app_authentication_recovery_codes', 'two_factor_reset_id']);
+        Schema::dropColumns('users', ['app_authentication_secret', 'app_authentication_recovery_codes', 'two_factor_reset_id']);
     }
 };

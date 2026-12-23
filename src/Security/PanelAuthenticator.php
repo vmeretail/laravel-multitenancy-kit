@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace VmeRetail\MultitenancyKit\Security;
 
+use Filament\Actions\Action;
 use Filament\Auth\MultiFactor\App\AppAuthentication;
 use Filament\Auth\MultiFactor\App\Contracts\HasAppAuthentication;
 use Filament\Facades\Filament;
+use Filament\Schemas\Schema;
+use Illuminate\Support\Facades\DB;
 use SensitiveParameter;
 
 final class PanelAuthenticator extends AppAuthentication
@@ -22,7 +25,18 @@ final class PanelAuthenticator extends AppAuthentication
             return [];
         }
 
-        return array_filter(parent::getActions(), fn ($action): bool => $action->getName() !== 'disableAppAuthentication' || ! PanelSession::required());
+        $actions = array_filter(parent::getActions(), fn (Action $action): bool => $action->getName() !== 'disableAppAuthentication' || ! PanelSession::required());
+
+        // Filament opens its setup and disable transactions on the default connection.
+        foreach ($actions as $action) {
+            $handler = $action->getActionFunction();
+            $action->action(function (Action $action, ?Schema $schema) use ($handler): void {
+                $connection = Filament::auth()->user()->getConnection()->getName();
+                DB::usingConnection($connection, fn (): mixed => $action->evaluate($handler, ['schema' => $schema]));
+            });
+        }
+
+        return $actions;
     }
 
     public function saveSecret(HasAppAuthentication $user, #[SensitiveParameter] ?string $secret): void

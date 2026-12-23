@@ -9,9 +9,9 @@ use Filament\Auth\Pages\Login;
 use Filament\Facades\Filament;
 use Filament\Schemas\Components\Component;
 
-final class PanelLogin extends Login
+class PanelLogin extends Login
 {
-    public function authenticate(): ?LoginResponse
+    final public function authenticate(): ?LoginResponse
     {
         $response = parent::authenticate();
 

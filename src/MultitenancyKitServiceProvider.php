@@ -80,6 +80,10 @@ final class MultitenancyKitServiceProvider extends PackageServiceProvider
 
                 if ($login->guard === config('multitenancy-kit.tenant_auth_guard')) {
                     session()->forget('kit.staff');
+                    session()->put('kit.tenant', [
+                        config('multitenancy-kit.tenant_model')::current()?->getKey(),
+                        $login->user->getAuthIdentifier(),
+                    ]);
                 }
             });
         }
